@@ -424,6 +424,31 @@ impl RampFactor {
     }
 }
 
+/// The fixed rate, in watts, the battery charges at from the grid while its
+/// SOC sits below `min_soc`. 0 disables floor charging.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FloorChargePower(u32);
+
+forward_display!(FloorChargePower, u32);
+
+impl FloorChargePower {
+    pub const OFF: FloorChargePower = FloorChargePower(0);
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const fn new(watts: u32) -> Self {
+        FloorChargePower(watts)
+    }
+
+    pub fn is_off(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn watts(self) -> Watts {
+        Watts(self.0.min(i32::MAX as u32) as i32)
+    }
+}
+
 /// A non-negative safety margin, in watts, subtracted from a setpoint so the
 /// commanded power stays on the safe side of the grid reading it was derived
 /// from.

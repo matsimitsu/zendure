@@ -137,6 +137,7 @@ fn virtual_config(dir: &tempfile::TempDir, capacity: WattHours) -> Config {
         idle_timeout: Duration::from_secs(300),
         cycle_warn_threshold: 200,
         min_soc: Soc::new(10),
+        floor_charge_power: crate::units::FloorChargePower::OFF,
         max_soc: Soc::new(100),
         balance_weekday: None,
         solar_discharge_block_threshold: SolarPower::ZERO,

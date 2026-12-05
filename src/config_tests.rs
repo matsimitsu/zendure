@@ -48,6 +48,7 @@ fn config() -> Config {
         idle_timeout: Duration::from_secs(300),
         cycle_warn_threshold: 200,
         min_soc: Soc::new(10),
+        floor_charge_power: FloorChargePower::OFF,
         max_soc: Soc::new(100),
         rte_state_path: PathBuf::from("/SECRET/rte_state.json"),
         balance_weekday: Some(Weekday::Mon),
@@ -93,7 +94,7 @@ fn the_session_config_carries_no_connection_settings() {
 fn the_session_config_serializes_to_the_exact_pinned_shape() {
     assert_eq!(
         serde_json::to_string(&config().session()).unwrap(),
-        r#"{"charge_margin":50,"discharge_margin":5,"charge_deadband":25,"discharge_deadband":25,"gain":100,"slew_limit":400,"charge_start_threshold":-100.0,"discharge_start_threshold":0.0,"min_mode_duration_secs":10,"min_decision_interval_secs":5,"idle_timeout_secs":300,"min_idle_before_discharge_secs":300,"cycle_warn_threshold":200,"min_soc":10,"max_soc":100,"balance_weekday":"Mon","solar_discharge_block_threshold":0.0,"charger_discharge_block_threshold":750,"mqtt_timeout_secs":60}"#
+        r#"{"charge_margin":50,"discharge_margin":5,"charge_deadband":25,"discharge_deadband":25,"gain":100,"slew_limit":400,"charge_start_threshold":-100.0,"discharge_start_threshold":0.0,"min_mode_duration_secs":10,"min_decision_interval_secs":5,"idle_timeout_secs":300,"min_idle_before_discharge_secs":300,"cycle_warn_threshold":200,"min_soc":10,"floor_charge_power":0,"max_soc":100,"balance_weekday":"Mon","solar_discharge_block_threshold":0.0,"charger_discharge_block_threshold":750,"mqtt_timeout_secs":60}"#
     );
 }
 
@@ -649,7 +650,8 @@ fn the_example_config_is_what_production_runs() {
         min_decision_interval: Duration::from_secs(0),
         idle_timeout: Duration::from_secs(300),
         cycle_warn_threshold: 200,
-        min_soc: Soc::new(10),
+        min_soc: Soc::new(30),
+        floor_charge_power: FloorChargePower::new(400),
         max_soc: Soc::new(95),
         balance_weekday: Some(Weekday::Mon),
         solar_discharge_block_threshold: SolarPower::new(200.0),
@@ -1313,4 +1315,16 @@ fn the_virtual_example_config_parses_with_zero_warnings() {
         ),
         "the simulator example runs a simulated charger"
     );
+}
+
+/// A session row journalled before floor charging existed replays with it
+/// off: that build never charged from the grid.
+#[test]
+fn a_session_row_without_floor_charge_power_reads_as_off() {
+    let mut json = serde_json::to_value(SessionConfig::test_default()).unwrap();
+    json.as_object_mut().unwrap().remove("floor_charge_power");
+
+    let session: SessionConfig = serde_json::from_value(json).unwrap();
+
+    assert_eq!(session.floor_charge_power, FloorChargePower::OFF);
 }

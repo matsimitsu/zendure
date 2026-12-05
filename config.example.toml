@@ -117,7 +117,7 @@ filter = "zendure=info"
 
 # --- [tuning] is SessionConfig, verbatim -------------------------------------
 #
-# These fourteen names are one vocabulary in four places: this table, the
+# These names are one vocabulary in four places: this table, the
 # journal's sessions.config_json, a fixture's session.config, and the knob names
 # `zendure replay --set knob=value` accepts. A test asserts the key sets are
 # equal, so they cannot drift apart.
@@ -153,7 +153,12 @@ min_decision_interval_secs = 0
 idle_timeout_secs = 300
 min_idle_before_discharge_secs = 300
 cycle_warn_threshold = 200
-min_soc = 10
+min_soc = 30
+# Grid charge rate (W) while SOC is below min_soc, so a winter of little sun
+# can't leave the pack sitting near empty. Charging stops once SOC is back at
+# min_soc, and discharge never starts at min_soc, so it holds there rather than
+# cycling grid energy through the pack. 0 disables.
+floor_charge_power = 400
 # The old 80 came with a note claiming the battery never drains overnight, which
 # `zendure analyze` disproved: over 2026-09-13..16, 3.4-8.5 kWh a day was
 # exported while the pack sat at that ceiling, and the night of the 15th hit

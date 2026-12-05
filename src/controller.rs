@@ -8,8 +8,8 @@ use crate::clock::Clock;
 use crate::config::{Config, SessionConfig};
 use crate::models::{ControlDecision, ControlMode, CycleCounts};
 use crate::units::{
-    ChargerDraw, Elapsed, Gain, GridPower, PowerMargin, RampFactor, Setpoint, SlewLimit, Soc,
-    SolarPower, Timestamp, Watts,
+    ChargerDraw, Elapsed, FloorChargePower, Gain, GridPower, PowerMargin, RampFactor, Setpoint,
+    SlewLimit, Soc, SolarPower, Timestamp, Watts,
 };
 use crate::world::World;
 
@@ -109,11 +109,12 @@ pub fn car_charging(world: &World, now: Timestamp, guard: ChargerGuard) -> Optio
     (guard.fresh(sampled_at, now) && state.power >= guard.threshold).then_some(state.power)
 }
 
-/// The mode `target` settled on, and the car's draw when the reason should
-/// name the car rather than the mode.
+/// The mode `target` settled on, the car's draw when the reason should name
+/// the car rather than the mode, and whether the pack is below its floor.
 struct Target {
     mode: ControlMode,
     held_for_car: Option<ChargerDraw>,
+    below_floor: bool,
 }
 
 /// Mutable history, split from the config fields (which live in the journal's
@@ -188,6 +189,7 @@ pub struct Controller {
     min_idle_before_discharge: Duration,
     cycle_warn_threshold: u32,
     min_soc: Soc,
+    floor_charge_power: FloorChargePower,
     max_soc: Soc,
     balance_weekday: Option<Weekday>,
     solar_discharge_block_threshold: SolarPower,
@@ -234,6 +236,7 @@ impl Controller {
             min_idle_before_discharge: Duration::from_secs(session.min_idle_before_discharge_secs),
             cycle_warn_threshold: session.cycle_warn_threshold,
             min_soc: session.min_soc,
+            floor_charge_power: session.floor_charge_power,
             max_soc: session.max_soc,
             balance_weekday: session.balance_weekday,
             solar_discharge_block_threshold: session.solar_discharge_block_threshold,
@@ -343,7 +346,7 @@ impl Controller {
         self.track_charge_import(world, clock);
         let target = self.target(world, battery, clock);
 
-        let power = self.target_power(target.mode, grid_power, battery);
+        let power = self.target_power(&target, grid_power, battery);
 
         // 3. Apply guards (cooldown, ramp, standby timeout)
         self.apply_guards(target, power, grid_power, clock)
@@ -386,7 +389,14 @@ impl Controller {
                 mode
             },
             held_for_car,
+            below_floor: self.below_floor(battery),
         }
+    }
+
+    /// Below `min_soc` with floor charging on: the pack charges from the grid
+    /// whatever the meter says, until it is back at `min_soc`.
+    fn below_floor(&self, battery: &BatteryState) -> bool {
+        !self.floor_charge_power.is_off() && battery.soc < self.min_soc
     }
 
     /// The car guard alone: whether a charger reading holds discharge at `now`.
@@ -424,7 +434,10 @@ impl Controller {
 
         // Battery below max SOC and accepts charge, and the grid says so → charge
         let max_soc = self.effective_max_soc(clock.weekday);
-        if battery.soc < max_soc && !battery.soc_limit_reached && charge_wanted {
+        if battery.soc < max_soc
+            && !battery.soc_limit_reached
+            && (charge_wanted || self.below_floor(battery))
+        {
             return ControlMode::Charge;
         }
 
@@ -502,19 +515,27 @@ impl Controller {
     /// stale is exactly what made the old absolute-form law hunt (recorded
     /// in `a_lagged_battery_report_still_converges`). The report still
     /// matters, but only inside `step`, as an anti-windup rail.
+    ///
+    /// Below the floor, charge never falls under `floor_charge_power`; solar
+    /// export can still push it higher through the law.
     fn target_power(
         &self,
-        mode: ControlMode,
+        target: &Target,
         grid_power: GridPower,
         battery: &BatteryState,
     ) -> Setpoint {
-        match mode {
+        match target.mode {
             ControlMode::Charge => {
                 let raw = grid_power.exporting() - self.charge_margin.watts();
                 let error = Self::deadbanded(raw, self.charge_deadband);
                 let observed = battery.current_power.charging();
-                let target = self.step(error, observed);
-                Setpoint::clamped(target, battery.max_charge_power)
+                let stepped = self.step(error, observed);
+                let wanted = if target.below_floor {
+                    stepped.max(self.floor_charge_power.watts())
+                } else {
+                    stepped
+                };
+                Setpoint::clamped(wanted, battery.max_charge_power)
             }
             ControlMode::Discharge => {
                 let raw = grid_power.importing() - self.discharge_margin.watts();
@@ -593,7 +614,11 @@ impl Controller {
 
     fn apply_guards_inner(
         &mut self,
-        Target { mode, held_for_car }: Target,
+        Target {
+            mode,
+            held_for_car,
+            below_floor,
+        }: Target,
         power: Setpoint,
         grid_power: GridPower,
         clock: &Clock,
@@ -686,6 +711,10 @@ impl Controller {
         // reason the battery sits out.
         let reason = match held_for_car {
             Some(draw) => held_reason(draw, grid_power),
+            None if below_floor && mode == ControlMode::Charge => format!(
+                "Below min SOC {}%: charging at {final_power}W (grid: {grid_power:.0}W)",
+                self.min_soc,
+            ),
             None if standby => format!(
                 "Idle for {}+ minutes, entering standby",
                 self.idle_timeout.as_secs() / 60,
