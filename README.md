@@ -8,11 +8,12 @@ Smart controller for the Zendure AC 2400+ home battery. Reads net grid power fro
 2. **Stands the fleet down** when a source has produced nothing usable for `[tuning] mqtt_timeout_secs` — an age bound, so a source that hangs and never reports a failure is caught too — and picks back up on its own as soon as it answers again
 3. **Decides what the battery should do**:
    - **Charge** when there's excess solar being exported to the grid (up to 2400W)
+   - **Charge from the grid** when SOC is below `[tuning] min_soc`, at `[tuning] floor_charge_power` W (0 disables), until SOC is back at `min_soc`. Solar export can still push the rate above that. Discharge never starts at `min_soc`, so the pack holds there instead of cycling grid energy through itself
    - **Discharge** to cover grid demand (up to inverter limit), after a configurable idle period to prevent charge/discharge oscillation
    - **Idle** otherwise
    - **Standby** after prolonged idle or when daily cycle limit is reached
 5. **Safety guards**:
-   - **SOC limits** — stops charging at max SOC (default 100%) and discharging at min SOC (default 10%); on the configured `[tuning] balance_weekday` (default Monday), max SOC is raised to 100% whatever `max_soc` says, so a deployment that keeps it lower for longevity (production runs 95) still gets a periodic cell-balancing full charge
+   - **SOC limits** — stops charging at max SOC (default 100%) and discharging at min SOC (default 30%); on the configured `[tuning] balance_weekday` (default Monday), max SOC is raised to 100% whatever `max_soc` says, so a deployment that keeps it lower for longevity (production runs 95) still gets a periodic cell-balancing full charge
    - **Cooldown** — prevents rapid charge/discharge toggling
    - **Charge exit hold** — a charging battery only gives up after the grid has imported for 45 s without a break, so a load that duty-cycles every few seconds (a hob element on a low setting) doesn't flip idle↔charge each tick and burn the daily cycle budget
    - **Ramp** — the first non-zero setpoint after a mode change goes out at 75% power, to avoid overshooting
@@ -169,7 +170,8 @@ min_decision_interval_secs = 0
 idle_timeout_secs = 300
 min_idle_before_discharge_secs = 300
 cycle_warn_threshold = 200
-min_soc = 10
+min_soc = 30
+floor_charge_power = 0      # W to charge from grid below min_soc; 0 disables
 max_soc = 100
 balance_weekday = "Mon"     # or "none"/"off" to disable the full-charge day
 solar_discharge_block_threshold = 0.0   # for loads the controller can't see (granny charger)

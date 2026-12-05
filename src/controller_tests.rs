@@ -1,5 +1,5 @@
 use super::*;
-use crate::units::{BatteryPower, ChargerDraw, PowerCap, Timestamp, Watts};
+use crate::units::{BatteryPower, ChargerDraw, FloorChargePower, PowerCap, Timestamp, Watts};
 use crate::world::{DeviceId, Measurement, MeterReading};
 
 /// A snapshot whose every field differs from a freshly built controller's,
@@ -1136,7 +1136,7 @@ fn a_load_cycling_every_few_seconds_does_not_flap_charge() {
     let mut ctrl = controller_in_mode(ControlMode::Idle, Duration::from_secs(60));
     ctrl.min_decision_interval = Duration::ZERO;
     let bat = battery(50);
-    let mut at = |ctrl: &mut Controller, secs: i64, grid: f64| {
+    let at = |ctrl: &mut Controller, secs: i64, grid: f64| {
         let clock = Clock {
             now: Timestamp::from_millis(NOW_MS + secs * 1000),
             ..clock(12)
@@ -2217,4 +2217,121 @@ fn decision_interval_boundary_is_inclusive() {
         )
         .is_some()
     );
+}
+
+// --- Floor charge tests ---
+
+fn floor_controller(min_soc: u32, floor_watts: u32) -> Controller {
+    let mut ctrl = controller_no_cooldown();
+    ctrl.min_soc = Soc::new(min_soc);
+    ctrl.floor_charge_power = FloorChargePower::new(floor_watts);
+    ctrl
+}
+
+#[test]
+fn below_floor_charges_from_the_grid_at_the_floor_power() {
+    let mut ctrl = floor_controller(30, 400);
+    ctrl.state.ramp_pending = false;
+    ctrl.state.last_mode = ControlMode::Charge;
+
+    let decision = decide_at(
+        &mut ctrl,
+        &world(GridPower(600.0), SolarPower::new(0.0), &battery(7)),
+        &clock(20),
+    );
+
+    assert_eq!(decision.mode, ControlMode::Charge);
+    assert_eq!(decision.power_watts, Setpoint::new(400));
+    assert!(
+        decision.reason.contains("Below min SOC 30%"),
+        "{}",
+        decision.reason
+    );
+}
+
+#[test]
+fn floor_charge_outlasts_the_charge_exit_hold() {
+    let mut ctrl = floor_controller(30, 400);
+    sustained_import(&mut ctrl);
+    ctrl.state.last_mode = ControlMode::Charge;
+
+    let decision = decide_at(
+        &mut ctrl,
+        &world(
+            GridPower(900.0),
+            SolarPower::new(0.0),
+            &battery_charging(29, 400),
+        ),
+        &clock(3),
+    );
+
+    assert_eq!(decision.mode, ControlMode::Charge);
+    assert_eq!(decision.power_watts, Setpoint::new(400));
+}
+
+#[test]
+fn floor_charge_stops_once_back_at_min_soc_and_does_not_discharge() {
+    let mut ctrl = floor_controller(30, 400);
+    sustained_import(&mut ctrl);
+    ctrl.state.last_mode = ControlMode::Charge;
+
+    let decision = decide_at(
+        &mut ctrl,
+        &world(
+            GridPower(900.0),
+            SolarPower::new(0.0),
+            &battery_charging(30, 400),
+        ),
+        &clock(3),
+    );
+
+    assert_eq!(decision.mode, ControlMode::Idle);
+}
+
+#[test]
+fn solar_export_lifts_floor_charge_above_the_floor_power() {
+    let mut ctrl = floor_controller(30, 400);
+    ctrl.state.last_mode = ControlMode::Charge;
+    ctrl.state.commanded_power = Watts(400);
+
+    let decision = decide_at(
+        &mut ctrl,
+        &world(
+            GridPower(-600.0),
+            SolarPower::new(1000.0),
+            &battery_charging(20, 400),
+        ),
+        &clock(12),
+    );
+
+    assert_eq!(decision.mode, ControlMode::Charge);
+    assert!(decision.power_watts > Setpoint::new(400), "{decision:?}");
+}
+
+#[test]
+fn floor_charge_off_leaves_a_low_battery_idle() {
+    let mut ctrl = floor_controller(30, 0);
+
+    let decision = decide_at(
+        &mut ctrl,
+        &world(GridPower(600.0), SolarPower::new(0.0), &battery(7)),
+        &clock(20),
+    );
+
+    assert_eq!(decision.mode, ControlMode::Idle);
+}
+
+#[test]
+fn floor_charge_yields_to_a_device_fault() {
+    let mut ctrl = floor_controller(30, 400);
+    let mut bat = battery(7);
+    bat.fault = true;
+
+    let decision = decide_at(
+        &mut ctrl,
+        &world(GridPower(600.0), SolarPower::new(0.0), &bat),
+        &clock(20),
+    );
+
+    assert_eq!(decision.mode, ControlMode::Idle);
 }

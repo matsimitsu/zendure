@@ -13,8 +13,8 @@ use crate::charger::state::PhaseMode;
 use crate::schedule::TimeOfDay;
 use crate::source::shelly::SolarPhase;
 use crate::units::{
-    BackfillDays, CentsPerKwh, ChargerDraw, Efficiency, Gain, GridPower, MilliAmps, Percent,
-    PowerMargin, RetentionDays, SlewLimit, Soc, SolarPower, WattHours, Watts,
+    BackfillDays, CentsPerKwh, ChargerDraw, Efficiency, FloorChargePower, Gain, GridPower,
+    MilliAmps, Percent, PowerMargin, RetentionDays, SlewLimit, Soc, SolarPower, WattHours, Watts,
 };
 use crate::world::DeviceId;
 use crate::zendure::POLL_INTERVAL_FLOOR;
@@ -1062,8 +1062,10 @@ pub struct Config {
     pub idle_timeout: Duration,
     /// Warn when daily cycle count reaches this threshold
     pub cycle_warn_threshold: u32,
-    /// Minimum SOC before discharge is blocked (default 10)
+    /// Minimum SOC before discharge is blocked (default 30)
     pub min_soc: Soc,
+    /// Grid charge rate while SOC is below `min_soc`. 0 disables (default).
+    pub floor_charge_power: FloorChargePower,
     /// Maximum SOC before charging is blocked (default 100)
     pub max_soc: Soc,
     /// Weekday on which `max_soc` is raised to 100% for a periodic cell-balancing
@@ -1128,6 +1130,7 @@ impl std::fmt::Debug for Config {
             .field("idle_timeout", &self.idle_timeout)
             .field("cycle_warn_threshold", &self.cycle_warn_threshold)
             .field("min_soc", &self.min_soc)
+            .field("floor_charge_power", &self.floor_charge_power)
             .field("max_soc", &self.max_soc)
             .field("balance_weekday", &self.balance_weekday)
             .field(
@@ -1185,6 +1188,11 @@ pub struct SessionConfig {
     pub min_idle_before_discharge_secs: u64,
     pub cycle_warn_threshold: u32,
     pub min_soc: Soc,
+    /// Defaulted to off for a session row journalled before floor charging
+    /// existed: that build never charged from the grid, and replay must
+    /// decide as it did.
+    #[serde(default)]
+    pub floor_charge_power: FloorChargePower,
     pub max_soc: Soc,
     pub balance_weekday: Option<Weekday>,
     pub solar_discharge_block_threshold: SolarPower,
@@ -1227,6 +1235,7 @@ impl SessionConfig {
             min_idle_before_discharge_secs: 300,
             cycle_warn_threshold: 200,
             min_soc: Soc::new(10),
+            floor_charge_power: FloorChargePower::OFF,
             max_soc: Soc::new(100),
             balance_weekday: None,
             solar_discharge_block_threshold: SolarPower::ZERO,
@@ -1276,6 +1285,7 @@ impl Config {
             idle_timeout,
             cycle_warn_threshold,
             min_soc,
+            floor_charge_power,
             max_soc,
             balance_weekday,
             solar_discharge_block_threshold,
@@ -1299,6 +1309,7 @@ impl Config {
             min_idle_before_discharge_secs: min_idle_before_discharge.as_secs(),
             cycle_warn_threshold: *cycle_warn_threshold,
             min_soc: *min_soc,
+            floor_charge_power: *floor_charge_power,
             max_soc: *max_soc,
             balance_weekday: *balance_weekday,
             solar_discharge_block_threshold: *solar_discharge_block_threshold,
@@ -1566,7 +1577,9 @@ impl Config {
             taker.lenient::<u64>("tuning.min_idle_before_discharge_secs", 300)?,
         );
         let cycle_warn_threshold = taker.lenient::<u32>("tuning.cycle_warn_threshold", 200)?;
-        let min_soc = taker.lenient::<Soc>("tuning.min_soc", Soc::new(10))?;
+        let min_soc = taker.lenient::<Soc>("tuning.min_soc", Soc::new(30))?;
+        let floor_charge_power = taker
+            .lenient::<FloorChargePower>("tuning.floor_charge_power", FloorChargePower::OFF)?;
         let max_soc = taker.lenient::<Soc>("tuning.max_soc", Soc::new(100))?;
         let balance_weekday = taker
             .lenient::<BalanceDay>("tuning.balance_weekday", BalanceDay(Some(Weekday::Mon)))?
@@ -1606,6 +1619,7 @@ impl Config {
                 idle_timeout,
                 cycle_warn_threshold,
                 min_soc,
+                floor_charge_power,
                 max_soc,
                 balance_weekday,
                 solar_discharge_block_threshold,
